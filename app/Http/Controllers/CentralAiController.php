@@ -22,6 +22,8 @@ class CentralAiController extends Controller
         $repairInventory = $repairResource
             ? $robot->inventories->firstWhere('resource_id', $repairResource->id)
             : null;
+        $maxIntegrity = $robot->stats()->maxIntegrity($robot);
+        $repairRecovery = (int) config('repair.integrity_per_repair');
 
         return view('central-ai', [
             'robot' => $robot,
@@ -30,7 +32,9 @@ class CentralAiController extends Controller
             'buildings' => $base->buildings->keyBy('key'),
             'buildingCatalog' => config('buildings', []),
             'repairCost' => (int) config('repair.cost'),
-            'repairRecovery' => (int) config('repair.integrity_per_repair'),
+            'repairRecovery' => $repairRecovery,
+            'repairExpectedRecovery' => min(max(0, $repairRecovery), max(0, $maxIntegrity - $robot->integrity)),
+            'maxIntegrity' => $maxIntegrity,
             'repairResourceName' => $repairResource?->name ?? config('resources.'.config('repair.resource').'.name', 'Материал'),
             'repairResourceAvailable' => $repairInventory?->amount ?? 0,
             'repairInExpedition' => $robot->expeditions()->where('status', 'in_progress')->exists(),

@@ -8,6 +8,8 @@
     <div class="py-8">
         <div class="max-w-7xl mx-auto pt-4 sm:px-6 lg:px-8">
 
+            <x-game-validation />
+
             @if (session('success'))
                 <div class="mb-6 bg-green-100 border border-green-300 text-green-800 rounded-lg p-4">
                     {{ session('success') }}
@@ -51,6 +53,7 @@
                             action="{{ route('market.sell-all') }}"
                             class="mb-6">
                             @csrf
+                            <x-game-submission />
 
                             <button
                                 type="submit"
@@ -84,8 +87,9 @@
                                             </div>
                                         </div>
 
-                                        <form method="POST" action="{{ route('market.sell') }}" class="flex gap-3">
+                                        <form method="POST" action="{{ route('market.sell') }}" class="flex flex-wrap gap-3">
                                             @csrf
+                                            <x-game-submission />
 
                                             <input
                                                 type="hidden"
@@ -124,17 +128,12 @@
                                 <div class="border rounded-lg p-4">
                                     <div class="font-bold">{{ $module->name }}</div>
                                     <p class="text-sm text-gray-600 mt-1">{{ $module->description }}</p>
-                                    @if (count($module->bonuses()))
-                                        <p class="text-sm text-emerald-700 mt-2">
-                                            @foreach ($module->bonuses() as $stat => $bonus)
-                                                {{ $stat }}: {{ $bonus > 0 ? '+' : '' }}{{ $bonus }}{{ !$loop->last ? ' · ' : '' }}
-                                            @endforeach
-                                        </p>
-                                    @endif
+                                    <x-module-bonuses :item="$module" class="mt-2" />
                                     <div class="flex items-center justify-between gap-3 mt-3">
                                         <span class="font-semibold">{{ $module->price }} скрапов</span>
                                         <form method="POST" action="{{ route('items.buy', $module) }}">
                                             @csrf
+                                            <x-game-submission />
                                             <button type="submit"
                                                 @disabled($robot->scraps < $module->price)
                                                 class="px-4 py-2 rounded-lg text-white bg-gray-900 disabled:opacity-40 disabled:cursor-not-allowed">

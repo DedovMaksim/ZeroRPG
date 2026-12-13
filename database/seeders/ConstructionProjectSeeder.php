@@ -2,11 +2,11 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Seeder;
 use App\Models\Base;
-use App\Models\Resource;
 use App\Models\ConstructionProject;
 use App\Models\ConstructionRequirement;
+use App\Models\Resource;
+use Illuminate\Database\Seeder;
 
 class ConstructionProjectSeeder extends Seeder
 {
@@ -26,23 +26,18 @@ class ConstructionProjectSeeder extends Seeder
             return;
         }
 
+        $warehouse = config('buildings.warehouse');
         $project = ConstructionProject::create([
             'base_id' => $base->id,
             'key' => 'warehouse',
-            'name' => 'Восстановить складской комплекс',
-            'description' => 'Старый склад базы требует восстановления.',
+            'name' => $warehouse['name'],
+            'description' => $warehouse['description'],
             'status' => 'in_progress',
         ]);
 
-        $requirements = [
-            'Металлолом' => 100,
-            'Медь' => 50,
-            'Электроника' => 10,
-        ];
+        foreach ($warehouse['cost'] as $slug => $requiredAmount) {
 
-        foreach ($requirements as $resourceName => $requiredAmount) {
-
-            $resource = Resource::where('name', $resourceName)->first();
+            $resource = Resource::where('slug', $slug)->first();
 
             if (! $resource) {
                 continue;

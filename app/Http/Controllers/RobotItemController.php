@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Item;
+use App\Models\Robot;
 use App\Models\RobotItem;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
@@ -35,12 +36,13 @@ class RobotItemController extends Controller
         $robot = auth()->user()->robot;
         abort_unless($robotItem->robot_id === $robot->id, 403);
 
-        DB::transaction(function () use ($robot, $robotItem): void {
+        $robot->transaction(function (Robot $robot) use ($robotItem): void {
             $type = $robotItem->item->type;
             $robot->robotItems()
+                ->whereKeyNot($robotItem->id)
                 ->whereHas('item', fn ($query) => $query->where('type', $type))
                 ->update(['equipped' => false]);
-            $robotItem->update(['equipped' => true]);
+            $robot->robotItems()->whereKey($robotItem->id)->update(['equipped' => true]);
         });
 
         return back()->with('success', 'Предмет экипирован.');
@@ -50,7 +52,8 @@ class RobotItemController extends Controller
     {
         $robot = auth()->user()->robot;
         abort_unless($robotItem->robot_id === $robot->id, 403);
-        $robotItem->update(['equipped' => false]);
+        $robot->transaction(fn (Robot $robot) => $robot->robotItems()
+            ->whereKey($robotItem->id)->update(['equipped' => false]));
 
         return back()->with('success', 'Предмет снят.');
     }

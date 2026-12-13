@@ -3,8 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\ConstructionRequirement;
+use App\Models\Robot;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class ConstructionController extends Controller
 {
@@ -21,7 +21,7 @@ class ConstructionController extends Controller
             403
         );
 
-        $result = DB::transaction(function () use ($robot, $requirement, $data): string {
+        $result = $robot->transaction(function (Robot $robot) use ($requirement, $data): string {
             $project = $requirement->project()->lockForUpdate()->firstOrFail();
 
             if ($project->status === 'completed') {
@@ -82,17 +82,6 @@ class ConstructionController extends Controller
                     }
                 }
 
-                if ($project->key === 'warehouse') {
-                    $project->base->buildings()->firstOrCreate(
-                        ['key' => 'warehouse'],
-                        [
-                            'name' => 'Склад',
-                            'level' => 1,
-                            'status' => 'active',
-                            'capacity' => 40,
-                        ]
-                    );
-                }
             }
 
             return 'success';

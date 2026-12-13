@@ -3,20 +3,20 @@
 namespace App\Http\Controllers;
 
 use App\Models\Resource;
+use App\Models\Robot;
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Support\Facades\DB;
 
 class BuildingConstructionController extends Controller
 {
     public function store(string $key): RedirectResponse
     {
-        $definition = config("buildings.{$key}");
+        $definition = config('buildings', [])[$key] ?? null;
 
         abort_unless(is_array($definition), 404);
 
         $robot = auth()->user()->robot;
 
-        $result = DB::transaction(function () use ($robot, $key, $definition): string {
+        $result = $robot->transaction(function (Robot $robot) use ($key, $definition): string {
             $base = $robot->base;
 
             // Lock the parent base to serialize project creation for this player.

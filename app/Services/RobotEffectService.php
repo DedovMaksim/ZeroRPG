@@ -37,6 +37,10 @@ class RobotEffectService
             throw new InvalidArgumentException('Unknown robot effect stat.');
         }
 
+        if ($robot->relationLoaded('effects')) {
+            return (int) $robot->effects->where('stat', $stat)->where('expires_at', '>', now())->sum('modifier');
+        }
+
         return (int) $robot->effects()
             ->where('stat', $stat)
             ->where('expires_at', '>', now())

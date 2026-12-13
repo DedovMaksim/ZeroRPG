@@ -71,14 +71,11 @@ class RobotStatsCalculator
 
     private function equippedBonus(Robot $robot, string $column): int
     {
-        if (! method_exists($robot, 'robotItems')) {
-            return 0;
-        }
+        $items = $robot->relationLoaded('robotItems')
+            ? $robot->robotItems->where('equipped', true)
+            : $robot->robotItems()->where('equipped', true)->with('item')->get();
 
-        return (int) $robot->robotItems()
-            ->where('equipped', true)
-            ->with('item')
-            ->get()
+        return (int) $items
             ->sum(fn ($robotItem) => (int) ($robotItem->item?->{$column} ?? 0));
     }
 }

@@ -3,8 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\Item;
+use App\Models\Location;
+use App\Models\Resource;
 use App\Models\User;
+use App\Services\RobotEffectService;
+use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Tests\TestCase;
 
 class RobotEquipmentTest extends TestCase
@@ -69,6 +74,7 @@ class RobotEquipmentTest extends TestCase
 
         $this->actingAs($user)->post(route('robot-items.equip', $second))
             ->assertSessionHas('success');
+        $this->post(route('robot-items.equip', $second))->assertSessionHas('success');
 
         $this->assertFalse($first->fresh()->equipped);
         $this->assertTrue($second->fresh()->equipped);
@@ -123,5 +129,53 @@ class RobotEquipmentTest extends TestCase
             ->assertSessionHas('success');
 
         $this->assertSame(8, $robot->totalStorage());
+    }
+
+    public function test_removing_full_ssd_keeps_items_and_clamps_available_space(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $this->travelTo(Carbon::parse('2026-01-01 11:00:00'));
+        $user = User::factory()->create();
+        $robot = $user->robot;
+        $module = Item::where('slug', 'ssd-module-mk1')->sole();
+        $ssd = $robot->robotItems()->create(['item_id' => $module->id, 'equipped' => true]);
+        $resource = Resource::where('slug', 'scrap_metal')->sole();
+        $stock = $robot->inventories()->create(['resource_id' => $resource->id, 'amount' => 16]);
+        app(RobotEffectService::class)->apply($robot, 'test-expansion', 'ssd', 2, 1);
+        $this->assertSame(18, $robot->totalStorage());
+        $this->travel(2)->minutes();
+        $this->assertSame(16, $robot->totalStorage());
+
+        $route = Location::where('slug', 'drone_dump')->sole();
+        $this->actingAs($user)->post(route('expeditions.start', $route))->assertSessionHas('success');
+        $expedition = $robot->expeditions()->sole();
+        $this->get(route('inventory'))->assertSee('SSD: +8');
+        $this->post(route('robot-items.unequip', $ssd))->assertSessionHas('success');
+        $this->assertFalse($ssd->fresh()->equipped);
+        $robot->refresh();
+        $this->assertSame(8, $robot->totalStorage());
+        $this->assertSame(0, $robot->freeStorage());
+        $this->assertSame(16, $stock->fresh()->amount);
+        $this->assertSame($expedition->finished_at->timestamp, $expedition->fresh()->finished_at->timestamp);
+        $this->assertSame($expedition->battery_cost_paid, $expedition->fresh()->battery_cost_paid);
+    }
+
+    public function test_market_and_inventory_show_only_calculated_bonuses(): void
+    {
+        $user = User::factory()->create();
+        $item = $this->module('test-module', 'cpu_module', 25, [
+            'cpu_bonus' => 1,
+            'loot_chance_bonus' => 2,
+            'battery_cost_reduction' => 10,
+        ]);
+        $user->robot->robotItems()->create(['item_id' => $item->id, 'equipped' => true]);
+
+        foreach (['inventory', 'market.index'] as $page) {
+            $this->actingAs($user)->get(route($page))->assertOk()
+                ->assertSee('Количество добычи: +2')
+                ->assertDontSee('Экономия батареи');
+        }
+        $this->assertSame(2, $user->robot->stats()->lootBonus($user->robot));
+        $this->assertSame(0, $user->robot->stats()->energyCostPercent($user->robot));
     }
 }

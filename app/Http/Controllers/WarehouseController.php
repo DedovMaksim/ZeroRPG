@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Inventory;
+use App\Models\Robot;
 use App\Models\WarehouseInventory;
 use Illuminate\Http\Request;
 
@@ -20,44 +21,53 @@ class WarehouseController extends Controller
             abort(403);
         }
 
-        $warehouse = $robot->base
-            ->buildings()
-            ->where('key', 'warehouse')
-            ->where('status', 'active')
-            ->first();
+        $inventoryId = $inventory->id;
 
-        if (! $warehouse) {
-            return back()->with('error', 'Склад ещё не восстановлен.');
-        }
+        return $robot->transaction(function (Robot $robot) use ($inventoryId, $data) {
+            $inventory = $robot->inventories()->find($inventoryId);
+            if (! $inventory) {
+                return back()->with('error', 'Ресурс уже перемещён или израсходован.');
+            }
 
-        $resourceSize = $inventory->resource->storage_size;
-        $freeStorage = $warehouse->freeStorage();
+            $warehouse = $robot->base
+                ->buildings()
+                ->where('key', 'warehouse')
+                ->where('status', 'active')
+                ->first();
 
-        $maxByStorage = intdiv($freeStorage, $resourceSize);
+            if (! $warehouse) {
+                return back()->with('error', 'Склад ещё не восстановлен.');
+            }
 
-        $amount = min(
-            $data['amount'],
-            $inventory->amount,
-            $maxByStorage
-        );
+            $resourceSize = $inventory->resource->storage_size;
+            $freeStorage = $warehouse->freeStorage();
 
-        if ($amount <= 0) {
-            return back()->with('error', 'На складе недостаточно места.');
-        }
+            $maxByStorage = intdiv($freeStorage, $resourceSize);
 
-        $warehouseItem = $warehouse->warehouseInventories()->firstOrCreate(
-            ['resource_id' => $inventory->resource_id],
-            ['amount' => 0]
-        );
+            $amount = min(
+                $data['amount'],
+                $inventory->amount,
+                $maxByStorage
+            );
 
-        $warehouseItem->increment('amount', $amount);
-        $inventory->decrement('amount', $amount);
+            if ($amount <= 0) {
+                return back()->with('error', 'На складе недостаточно места.');
+            }
 
-        if ($inventory->fresh()->amount <= 0) {
-            $inventory->delete();
-        }
+            $warehouseItem = $warehouse->warehouseInventories()->firstOrCreate(
+                ['resource_id' => $inventory->resource_id],
+                ['amount' => 0]
+            );
 
-        return back()->with('success', 'Ресурс переложен на склад.');
+            $warehouseItem->increment('amount', $amount);
+            $inventory->decrement('amount', $amount);
+
+            if ($inventory->amount <= 0) {
+                $inventory->delete();
+            }
+
+            return back()->with('success', 'Ресурс переложен на склад.');
+        });
     }
 
     public function withdraw(Request $request, WarehouseInventory $warehouseInventory)
@@ -68,43 +78,50 @@ class WarehouseController extends Controller
 
         $robot = auth()->user()->robot;
 
-        $warehouse = $robot->base
-            ->buildings()
-            ->where('key', 'warehouse')
-            ->where('status', 'active')
-            ->first();
+        return $robot->transaction(function (Robot $robot) use ($warehouseInventory, $data) {
+            $warehouse = $robot->base
+                ->buildings()
+                ->where('key', 'warehouse')
+                ->where('status', 'active')
+                ->first();
 
-        if (! $warehouse || $warehouseInventory->building_id !== $warehouse->id) {
-            abort(403);
-        }
+            if (! $warehouse || $warehouseInventory->building_id !== $warehouse->id) {
+                abort(403);
+            }
 
-        $resourceSize = $warehouseInventory->resource->storage_size;
-        $freeRobotStorage = $robot->totalStorage() - $robot->usedStorage();
+            $warehouseInventory = $warehouse->warehouseInventories()->find($warehouseInventory->id);
+            if (! $warehouseInventory) {
+                return back()->with('error', 'Ресурс уже перемещён или израсходован.');
+            }
 
-        $maxByStorage = intdiv($freeRobotStorage, $resourceSize);
+            $resourceSize = $warehouseInventory->resource->storage_size;
+            $freeRobotStorage = $robot->freeStorage();
 
-        $amount = min(
-            $data['amount'],
-            $warehouseInventory->amount,
-            $maxByStorage
-        );
+            $maxByStorage = intdiv($freeRobotStorage, $resourceSize);
 
-        if ($amount <= 0) {
-            return back()->with('error', 'На SSD робота недостаточно места.');
-        }
+            $amount = min(
+                $data['amount'],
+                $warehouseInventory->amount,
+                $maxByStorage
+            );
 
-        $inventoryItem = $robot->inventories()->firstOrCreate(
-            ['resource_id' => $warehouseInventory->resource_id],
-            ['amount' => 0]
-        );
+            if ($amount <= 0) {
+                return back()->with('error', 'На SSD робота недостаточно места.');
+            }
 
-        $inventoryItem->increment('amount', $amount);
-        $warehouseInventory->decrement('amount', $amount);
+            $inventoryItem = $robot->inventories()->firstOrCreate(
+                ['resource_id' => $warehouseInventory->resource_id],
+                ['amount' => 0]
+            );
 
-        if ($warehouseInventory->fresh()->amount <= 0) {
-            $warehouseInventory->delete();
-        }
+            $inventoryItem->increment('amount', $amount);
+            $warehouseInventory->decrement('amount', $amount);
 
-        return back()->with('success', 'Ресурс перенесён на SSD робота.');
+            if ($warehouseInventory->amount <= 0) {
+                $warehouseInventory->delete();
+            }
+
+            return back()->with('success', 'Ресурс перенесён на SSD робота.');
+        });
     }
 }

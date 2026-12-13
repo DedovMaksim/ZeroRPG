@@ -2,17 +2,23 @@
 
 namespace Tests\Feature;
 
+use App\Models\Expedition;
 use App\Models\Location;
 use App\Models\User;
+use App\Services\ExpeditionEventApplier;
+use App\Services\ExpeditionEventCatalog;
 use App\Services\ExpeditionEventRunner;
+use App\Services\ExpeditionProcessor;
+use Database\Seeders\ResourceSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Mockery;
 use Tests\TestCase;
 
 class MultiExpeditionEventsTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function expedition(): \App\Models\Expedition
+    private function expedition(): Expedition
     {
         $robot = User::factory()->create()->robot;
         $location = Location::create([
@@ -77,5 +83,46 @@ class MultiExpeditionEventsTest extends TestCase
         $this->assertSame(1, $expedition->logs()->where('event_type', 'emergency_return')->count());
         $this->assertSame(0, $expedition->logs()->where('event_type', 'finish')->count());
         $this->assertSame(0, $expedition->robot->fresh()->battery);
+    }
+
+    public function test_abort_keeps_prior_event_rewards_exactly_once_without_awarding_route_rewards(): void
+    {
+        $this->seed(ResourceSeeder::class);
+        $this->freezeTime();
+        $expedition = $this->expedition();
+        $robot = $expedition->robot;
+        $robot->update(['xp' => 98]);
+        $reward = config('expedition_events.salvage_cache');
+        $reward['locations'] = ['old_substation'];
+        $reward['effect']['min'] = $reward['effect']['max'] = 3;
+        $experience = config('expedition_events.ancient_terminal');
+        $experience['effect']['min'] = $experience['effect']['max'] = 5;
+        config([
+            'expedition_event_rules.trigger_chance_by_difficulty.3' => 100,
+            'expedition_event_rules.max_events_by_difficulty.3' => 3,
+            'expedition_events' => [
+                'salvage_cache' => $reward,
+                'ancient_terminal' => $experience,
+                'critical_emp' => config('expedition_events.critical_emp'),
+            ],
+        ]);
+        $runner = Mockery::mock(ExpeditionEventRunner::class, [
+            app(ExpeditionEventCatalog::class), app(ExpeditionEventApplier::class),
+        ])->makePartial();
+        $runner->shouldReceive('selectEventKey')->times(3)->andReturn('salvage_cache', 'ancient_terminal', 'critical_emp');
+        $this->instance(ExpeditionEventRunner::class, $runner);
+
+        $processor = app(ExpeditionProcessor::class);
+        $processor->processCompletedExpeditions($robot);
+        $processor->processCompletedExpeditions($robot);
+
+        $this->assertSame('aborted', $expedition->fresh()->status);
+        $this->assertSame(0, $robot->fresh()->battery);
+        $this->assertSame(2, $robot->fresh()->level);
+        $this->assertSame(3, $robot->fresh()->xp);
+        $this->assertSame(3, $robot->inventories()->sole()->amount);
+        $this->assertSame(2, $expedition->logs()->where('event_type', 'random_event')->count());
+        $this->assertSame(1, $expedition->logs()->where('event_type', 'emergency_return')->count());
+        $this->assertDatabaseCount('expedition_reports', 0);
     }
 }
