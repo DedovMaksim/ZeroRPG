@@ -5,16 +5,10 @@
         </h2>
     </x-slot>
 
-    @php
-        $inventories = $robot->inventories()
-            ->with('resource')
-            ->get();
-
-        $locations = \App\Models\Location::all();
-    @endphp
-
     <div class="py-8">
         <div class="max-w-7xl mx-auto pt-4 sm:px-6 lg:px-8">
+
+            <x-game-validation />
 
             @if (session('success'))
                 <div class="mb-6 p-4 bg-green-100 text-green-800 rounded-lg">
@@ -78,7 +72,9 @@
                             </div>
                         </div>
 
-                        <div class="w-full bg-blue-100 rounded-full h-3 overflow-hidden">
+                        <div class="w-full bg-blue-100 rounded-full h-3 overflow-hidden"
+                             role="progressbar" aria-label="Опыт до следующего уровня"
+                             aria-valuemin="0" aria-valuenow="{{ $robot->xp }}" aria-valuemax="{{ $robot->xpForNextLevel() }}">
                             <div
                                 class="bg-blue-600 h-3"
                                 style="width: {{ $robot->levelProgressPercent() }}%;"
@@ -88,10 +84,7 @@
                     </div>
 
                         @php
-                            $activeEffects = $robot->effects()
-                                ->where('expires_at', '>', now())
-                                ->orderBy('expires_at')
-                                ->get();
+                            $activeEffects = $robot->effects;
                         @endphp
 
                         @if ($activeEffects->isNotEmpty())
@@ -121,12 +114,15 @@
                             </div>
 
                             <div class="p-4 bg-gray-100 rounded-lg">
-                                <div class="text-sm text-gray-500">Battery</div>
-                                <div class="text-xl font-bold">{{ $robot->battery }} / {{ $robot->stats()->maxBattery($robot) }}%</div>
+                                <div class="text-sm text-gray-500">Заряд</div>
+                                <div class="text-xl font-bold">{{ $robot->battery }} / {{ $maxBattery }}%</div>
+                                @if ($robot->battery < $maxBattery && $secondsUntilFull !== null)
+                                    <div class="text-sm text-gray-500">До полного заряда ≈ {{ (int) ceil($secondsUntilFull / 60) }} мин.</div>
+                                @endif
                             </div>
 
                             <div class="p-4 bg-gray-100 rounded-lg">
-                                <div class="text-sm text-gray-500">Integrity</div>
+                                <div class="text-sm text-gray-500">Прочность</div>
                                 <div class="text-xl font-bold">{{ $robot->integrity }} / {{ $robot->stats()->maxIntegrity($robot) }}</div>
                             </div>
 
@@ -190,6 +186,7 @@
                                     <div class="text-gray-500">Завершение</div>
                                     <div class="font-semibold">
                                         {{ $activeExpedition->finished_at->format('H:i') }}
+                                        · осталось {{ (int) ceil(max(0, now()->diffInSeconds($activeExpedition->finished_at, false)) / 60) }} мин.
                                     </div>
                                 </div>
                             </div>
@@ -204,10 +201,13 @@
 
                             <div class="space-y-2 text-sm font-mono bg-gray-950 text-green-300 p-4 rounded-lg min-h-32 max-h-96 overflow-y-auto" role="log" aria-label="Журнал экспедиции">
                                 @foreach ($activeExpedition->logs as $log)
-                                    @if ($log->event_time->lte(now()))
+                                    @php
+                                        $eventTime = $log->event_time ?? $activeExpedition->started_at->copy()->addMinutes($log->minute);
+                                    @endphp
+                                    @if ($eventTime->lte(now()))
                                         <div>
                                             <span class="text-green-500">
-                                                [{{ $log->event_time->format('H:i:s') }}]
+                                                [{{ $eventTime->format('H:i:s') }}]
                                             </span>
 
                                             <span class="{{ in_array($log->event_type, ['critical_event', 'emergency_return']) ? 'text-red-300 font-bold' : ($log->event_type === 'random_event' ? 'text-amber-200' : 'text-green-300') }}">{{ $log->message }}</span>
@@ -269,7 +269,7 @@
                                 @foreach ($lastCompletedExpedition->logs as $log)
                                     <div>
                                         <span class="text-green-500">
-                                            [{{ $log->event_time->format('H:i:s') }}]
+                                            [{{ ($log->event_time ?? $lastCompletedExpedition->started_at->copy()->addMinutes($log->minute))->format('H:i:s') }}]
                                         </span>
 
                                         <span class="{{ in_array($log->event_type, ['critical_event', 'emergency_return']) ? 'text-red-300 font-bold' : ($log->event_type === 'random_event' ? 'text-amber-200' : 'text-green-300') }}">{{ $log->message }}</span>
@@ -306,7 +306,10 @@
                         </h4>
 
                         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                            @foreach ($locations as $location)
+                            @foreach ($locations as $routeInfo)
+                                @php
+                                    $location = $routeInfo['location'];
+                                @endphp
                                 <div class="border rounded-lg p-4 flex flex-col min-w-0">
 
                                     <h5 class="font-bold text-lg mb-2">
@@ -319,16 +322,21 @@
 
                                     <div class="text-sm text-gray-500 mb-4 mt-auto">
                                         <div>Сложность: {{ $location->difficulty }}</div>
-                                        <div>Длительность: {{ $location->base_duration_minutes }} мин.</div>
+                                        <div>Длительность: {{ intdiv($routeInfo['duration'], 60) }} мин. {{ $routeInfo['duration'] % 60 }} сек.</div>
                                         <div>Доступен с уровня: {{ $location->required_level }}</div>
-                                        <div>Расход батареи: {{ max(0, (int) ceil($location->battery_cost * (100 + $robot->stats()->energyCostPercent($robot)) / 100)) }}%</div>
+                                        <div>Расход батареи: {{ $routeInfo['energy'] }}%</div>
                                     </div>
 
                                     @if (! $location->isUnlockedFor($robot->level))
                                         <div class="w-full px-4 py-2 bg-gray-100 text-gray-600 rounded-lg text-center">Заблокировано до уровня {{ $location->required_level }}</div>
+                                    @elseif ($activeExpedition)
+                                        <div class="w-full px-4 py-2 bg-gray-100 text-gray-600 rounded-lg text-center">Робот уже в экспедиции</div>
+                                    @elseif ($robot->battery < $routeInfo['energy'])
+                                        <div class="w-full px-4 py-2 bg-gray-100 text-gray-600 rounded-lg text-center">Недостаточно заряда</div>
                                     @else
                                     <form method="POST" action="{{ route('expeditions.start', $location) }}">
                                         @csrf
+                                        <x-game-submission />
 
                                         <button
                                             type="submit"
@@ -376,38 +384,14 @@
                                     </div>
                             </a>
 
-                            <div class="border rounded-lg p-4 opacity-50">
-                                <div class="font-bold">
-                                    Модули
-                                </div>
-
-                                <div class="text-sm text-gray-500">
-                                    Скоро
-                                </div>
-                            </div>
-
-                            <div class="border rounded-lg p-4 opacity-50">
-                                <div class="font-bold">
-                                    Улучшения
-                                </div>
-
-                                <div class="text-sm text-gray-500">
-                                    Скоро
-                                </div>
-                            </div>
-
                             <a href="{{ route('archive.index') }}"
                             class="block border border-amber-300 bg-amber-50 rounded-lg p-4 hover:bg-amber-100 transition">
                                 <div class="font-bold text-lg">
                                     Архив экспедиций
                                 </div>
-
-                                <div class="text-sm text-gray-500">
-                                    Скоро
-                                </div>
                             </a>
 
-                            <a href="{{ route('central-ai') }}" 
+                            <a href="{{ route('central-ai') }}"
                             class="block border border-amber-300 bg-amber-50 rounded-lg p-4 hover:bg-amber-100 transition">
                                     <div class="font-bold text-lg">
                                         Задания Центрального ИИ

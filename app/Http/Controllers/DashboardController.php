@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Location;
 use App\Services\BatteryProcessor;
 use App\Services\ExpeditionProcessor;
 use Illuminate\Support\Facades\Auth;
@@ -19,8 +20,10 @@ class DashboardController extends Controller
         $robot->refresh();
 
         $batteryProcessor->process($robot);
-
-        $robot->refresh();
+        $robot->load([
+            'robotItems.item',
+            'effects' => fn ($query) => $query->where('expires_at', '>', now())->orderBy('expires_at'),
+        ]);
 
         $activeExpedition = $robot->expeditions()
             ->with(['location', 'logs' => fn ($q) => $q->orderBy('event_time')->orderBy('id')])
@@ -34,18 +37,26 @@ class DashboardController extends Controller
             ->latest()
             ->first();
 
-        $usedStorage = $robot->inventories()
-            ->with('resource')
-            ->get()
-            ->sum(function ($inventory) {
-                return $inventory->amount * $inventory->resource->storage_size;
-            });    
+        $stats = $robot->stats();
+        $maxBattery = $stats->maxBattery($robot);
+        $energyModifier = $stats->energyCostPercent($robot);
+        $durationModifier = $stats->durationPercent($robot);
+        $ram = $stats->ram($robot);
+        $locations = Location::all()->map(fn (Location $location) => [
+            'location' => $location,
+            'energy' => $location->energyCost($energyModifier),
+            'duration' => $location->durationSeconds($ram, $durationModifier),
+        ]);
 
         return view('dashboard', [
             'robot' => $robot,
             'activeExpedition' => $activeExpedition,
             'lastCompletedExpedition' => $lastCompletedExpedition,
-            'usedStorage' => $usedStorage,
+            'usedStorage' => $robot->usedStorage(),
+            'inventories' => $robot->inventories()->with('resource')->where('amount', '>', 0)->get(),
+            'locations' => $locations,
+            'maxBattery' => $maxBattery,
+            'secondsUntilFull' => $batteryProcessor->secondsUntilFull($robot, $maxBattery),
         ]);
     }
 }

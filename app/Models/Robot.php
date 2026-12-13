@@ -2,10 +2,12 @@
 
 namespace App\Models;
 
+use App\Services\RobotStatsCalculator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use PDOException;
 
 class Robot extends Model
 {
@@ -30,6 +32,34 @@ class Robot extends Model
         'battery_updated_at' => 'datetime',
     ];
 
+    /** Reload the robot under the transaction's write coordination before making gameplay decisions. */
+    public function transaction(callable $action): mixed
+    {
+        $connection = $this->getConnection();
+        $callback = fn () => $action($this->newQuery()->whereKey($this->id)->lockForUpdate()->firstOrFail());
+
+        if ($connection->getDriverName() !== 'sqlite' || $connection->transactionLevel() !== 0) {
+            return $connection->transaction($callback, 3);
+        }
+
+        // A deferred SQLite transaction can lose its write upgrade after reading.
+        // Restart the whole operation after giving the competing writer time to commit.
+        $delays = [40_000, 120_000];
+        foreach ($delays as $delay) {
+            try {
+                return $connection->transaction($callback);
+            } catch (PDOException $exception) {
+                $sqliteCode = (int) ($exception->errorInfo[1] ?? 0) & 0xFF;
+                if (! in_array($sqliteCode, [5, 6], true) || $connection->transactionLevel() !== 0) {
+                    throw $exception;
+                }
+                usleep($delay);
+            }
+        }
+
+        return $connection->transaction($callback);
+    }
+
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
@@ -40,9 +70,9 @@ class Robot extends Model
         return $this->hasMany(RobotItem::class);
     }
 
-    public function stats(): \App\Services\RobotStatsCalculator
+    public function stats(): RobotStatsCalculator
     {
-        return app(\App\Services\RobotStatsCalculator::class);
+        return app(RobotStatsCalculator::class);
     }
 
     public function effects(): HasMany
@@ -71,7 +101,7 @@ class Robot extends Model
     {
         return min(
             100,
-            (int)(($this->xp / $this->xpForNextLevel()) * 100)
+            (int) (($this->xp / $this->xpForNextLevel()) * 100)
         );
     }
 
@@ -100,6 +130,27 @@ class Robot extends Model
         return $this->ssd + $this->logisticsBonusSsd();
     }
 
+    /** @return list<int> Levels reached by this award, in order. */
+    public function gainExpeditionXp(int $xp): array
+    {
+        $levels = [];
+        $this->xp += max(0, $xp);
+
+        while ($this->xp >= $this->xpForNextLevel()) {
+            $this->xp -= $this->xpForNextLevel();
+            $levels[] = ++$this->level;
+            $this->cpu++;
+            $this->ram = 4 * (2 ** ($this->level - 1));
+            $this->ssd++;
+            $this->battery += 5;
+            $this->integrity += 5;
+        }
+
+        $this->save();
+
+        return $levels;
+    }
+
     public function gainLogisticsXp(int $xp): void
     {
         if ($xp <= 0) {
@@ -118,12 +169,14 @@ class Robot extends Model
 
     public function usedStorage(): int
     {
-        return $this->inventories()
-            ->with('resource')
-            ->get()
-            ->sum(function ($inventory) {
-                return $inventory->amount * $inventory->resource->storage_size;
-            });
+        return (int) $this->inventories()
+            ->join('resources', 'resources.id', '=', 'inventories.resource_id')
+            ->sum($this->getConnection()->raw('inventories.amount * resources.storage_size'));
+    }
+
+    public function freeStorage(): int
+    {
+        return max(0, $this->totalStorage() - $this->usedStorage());
     }
 
     public function totalStorage(): int
@@ -135,5 +188,4 @@ class Robot extends Model
     {
         return $this->hasOne(Base::class);
     }
-    
 }

@@ -18,6 +18,8 @@
                     Доступные поручения для восстановления базы серии Zero.
                 </p>
 
+                <x-game-validation />
+
                 @if (session('success'))
                     <div class="mb-4 rounded-lg border border-green-200 bg-green-50 p-4 text-green-700">
                         {{ session('success') }}
@@ -78,6 +80,7 @@
                                     <p class="text-sm text-gray-600 mt-4">Уровень II: металлолом ×20, медь ×8, электроника ×2. Вместимость 80.</p>
                                     <form method="POST" action="{{ route('warehouse.upgrade') }}" class="mt-3">
                                         @csrf
+                                        <x-game-submission />
                                         <button type="submit" class="px-4 py-2 bg-zinc-800 text-white rounded-lg">Улучшить склад</button>
                                     </form>
                                 @elseif ($warehouse->level === 1)
@@ -86,11 +89,24 @@
                                     <p class="text-sm text-green-700 mt-4">Максимальный доступный уровень достигнут.</p>
                                 @endif
                             @else
-                                <p class="text-gray-600 mt-2">Восстановите склад через задания Центрального ИИ.</p>
+                                @if ($projects->contains('key', 'warehouse'))
+                                    <p class="text-gray-600 mt-2">Передайте материалы в проект восстановления ниже.</p>
+                                @elseif (! $warehouse)
+                                    <p class="text-sm text-gray-600 mt-2">
+                                        @foreach ($buildingCatalog['warehouse']['cost'] as $slug => $amount)
+                                            {{ config("resources.{$slug}.name", $slug) }} ×{{ $amount }}{{ $loop->last ? '' : ', ' }}
+                                        @endforeach
+                                    </p>
+                                    <form method="POST" action="{{ route('buildings.construct', 'warehouse') }}" class="mt-3">
+                                        @csrf
+                                        <x-game-submission />
+                                        <button type="submit" class="px-4 py-2 bg-zinc-800 text-white rounded-lg">Начать восстановление</button>
+                                    </form>
+                                @endif
                             @endif
                         </div>
 
-                        @foreach ($buildingCatalog as $key => $definition)
+                        @foreach (collect($buildingCatalog)->except('warehouse') as $key => $definition)
                             @php
                                 $building = $buildings->get($key);
                                 $hasProject = $projects->contains('key', $key);
@@ -109,7 +125,6 @@
                                     <p class="text-gray-600 mt-2">Уровень {{ $building->level }} · {{ $building->status === 'active' ? 'Активен' : $building->status }}</p>
                                     @if ($key === 'repair_bay' && $building->status === 'active')
                                         @php
-                                            $maxIntegrity = $robot->stats()->maxIntegrity($robot);
                                             $currentIntegrity = $robot->integrity;
                                             $integrityPercent = $maxIntegrity > 0 ? min(100, max(0, round($currentIntegrity / $maxIntegrity * 100))) : 0;
                                             $repairConfigured = $repairCost > 0 && $repairRecovery > 0;
@@ -132,6 +147,9 @@
                                                 Один ремонт: до +{{ $repairRecovery }} прочности · {{ $repairResourceName }} ×{{ $repairCost }}
                                             </p>
                                             <p class="text-sm text-gray-600 mt-1">На SSD: {{ $repairResourceAvailable }}</p>
+                                            @if ($canRepair)
+                                                <p class="text-sm text-gray-600 mt-1">Восстановится: +{{ $repairExpectedRecovery }} прочности</p>
+                                            @endif
                                             @if (! $repairConfigured)
                                                 <p class="text-sm text-red-700 mt-2">Ремонт временно недоступен.</p>
                                             @elseif ($currentIntegrity >= $maxIntegrity)
@@ -143,6 +161,7 @@
                                             @endif
                                             <form method="POST" action="{{ route('robot.repair') }}" class="mt-3">
                                                 @csrf
+                                                <x-game-submission />
                                                 <button type="submit"
                                                         class="px-4 py-2 bg-zinc-800 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
                                                         @disabled(! $canRepair)>
@@ -165,6 +184,7 @@
                                     </p>
                                     <form method="POST" action="{{ route('buildings.construct', $key) }}" class="mt-3">
                                         @csrf
+                                        <x-game-submission />
                                         <button type="submit" class="px-4 py-2 bg-zinc-800 text-white rounded-lg">Начать строительство</button>
                                     </form>
                                 @endif
@@ -233,9 +253,10 @@
                                         <form
                                             method="POST"
                                             action="{{ route('construction.transfer', $requirement) }}"
-                                            class="mt-3 flex items-end gap-3"
+                                            class="mt-3 flex flex-wrap items-end gap-3"
                                         >
                                             @csrf
+                                            <x-game-submission />
 
                                             <div>
                                                 <label class="block text-sm text-gray-600 mb-1">

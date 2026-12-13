@@ -25,12 +25,7 @@ class Item extends Model
             'CPU' => $this->cpu_bonus,
             'RAM' => $this->ram_bonus,
             'SSD' => $this->ssd_bonus,
-            'Шанс добычи' => $this->loot_chance_bonus,
-            'Редкая добыча' => $this->rare_loot_chance_bonus,
-            'События' => $this->event_chance_bonus,
-            'Защита от засад' => $this->ambush_chance_reduction,
-            'Экономия батареи' => $this->battery_cost_reduction,
-            'Скорость экспедиции' => $this->expedition_speed_bonus,
+            'Количество добычи' => $this->loot_chance_bonus,
         ], fn ($value) => (int) $value !== 0);
     }
 }

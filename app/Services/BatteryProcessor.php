@@ -8,6 +8,13 @@ class BatteryProcessor
 {
     public function process(Robot $robot): void
     {
+        $robot->transaction(fn (Robot $lockedRobot) => $this->accrue($lockedRobot));
+        $robot->refresh();
+    }
+
+    /** Apply accumulated charge to a robot already loaded inside a gameplay transaction. */
+    public function accrue(Robot $robot): void
+    {
         $maxBattery = $robot->stats()->maxBattery($robot);
 
         if ($robot->battery >= $maxBattery) {
@@ -25,8 +32,7 @@ class BatteryProcessor
             return;
         }
 
-        // 100% за 25 минут
-        $chargePerSecond = (100 / (25 * 60)) * max(0, 100 + $robot->stats()->chargeRatePercent($robot)) / 100;
+        $chargePerSecond = $this->chargePerSecond($robot);
 
         if ($chargePerSecond <= 0) {
             return;
@@ -50,5 +56,22 @@ class BatteryProcessor
                 ? $now
                 : $robot->battery_updated_at->copy()->addSeconds((int) ceil($restoredBattery / $chargePerSecond)),
         ]);
+    }
+
+    public function secondsUntilFull(Robot $robot, int $maxBattery): ?int
+    {
+        $rate = $this->chargePerSecond($robot);
+        if ($rate <= 0 || ! $robot->battery_updated_at) {
+            return null;
+        }
+
+        $elapsed = $robot->battery_updated_at->diffInSeconds(now(), false);
+
+        return (int) ceil(max(0, ($maxBattery - $robot->battery) / $rate - $elapsed));
+    }
+
+    private function chargePerSecond(Robot $robot): float
+    {
+        return (100 / (25 * 60)) * max(0, 100 + $robot->stats()->chargeRatePercent($robot)) / 100;
     }
 }

@@ -3,15 +3,15 @@
 namespace App\Http\Controllers;
 
 use App\Models\Resource;
+use App\Models\Robot;
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Support\Facades\DB;
 
 class WarehouseUpgradeController extends Controller
 {
     public function store(): RedirectResponse
     {
         $robot = auth()->user()->robot;
-        $result = DB::transaction(function () use ($robot): string {
+        $result = $robot->transaction(function (Robot $robot): string {
             $base = $robot->base;
             $warehouse = $base->buildings()
                 ->where('key', 'warehouse')

@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\Expedition;
 use App\Models\ExpeditionLog;
-use App\Models\Inventory;
 use App\Models\Resource;
 
 class ExpeditionLootGenerator
@@ -14,17 +13,18 @@ class ExpeditionLootGenerator
     public function generate(Expedition $expedition): array
     {
         $lootTable = $this->getLootTable($expedition->location->slug);
+        $robot = $expedition->robot;
+        $cpuBonus = $robot->stats()->lootBonus($robot);
+        $lootMultiplier = 100 + $robot->stats()->lootPercent($robot);
 
         $generatedLoot = [];
         $reportLoot = [];
 
         foreach ($lootTable as $lootItem) {
             if (rand(1, 100) <= $lootItem['chance']) {
-                $cpuBonus = $expedition->robot->stats()->lootBonus($expedition->robot);
-
                 $generatedLoot[] = [
                     'resource' => $lootItem['resource'],
-                    'amount' => max(0, (int) round((rand($lootItem['min'], $lootItem['max']) + $cpuBonus) * (100 + $expedition->robot->stats()->lootPercent($expedition->robot)) / 100)),
+                    'amount' => max(0, (int) round((rand($lootItem['min'], $lootItem['max']) + $cpuBonus) * $lootMultiplier / 100)),
                 ];
             }
         }
@@ -32,45 +32,24 @@ class ExpeditionLootGenerator
         if (empty($generatedLoot)) {
             $guaranteedItem = $lootTable[array_rand($lootTable)];
 
-            $cpuBonus = $expedition->robot->stats()->lootBonus($expedition->robot);
-
             $generatedLoot[] = [
                 'resource' => $guaranteedItem['resource'],
-                'amount' => max(0, (int) round((rand($guaranteedItem['min'], $guaranteedItem['max']) + $cpuBonus) * (100 + $expedition->robot->stats()->lootPercent($expedition->robot)) / 100)),
+                'amount' => max(0, (int) round((rand($guaranteedItem['min'], $guaranteedItem['max']) + $cpuBonus) * $lootMultiplier / 100)),
             ];
         }
 
-        $robot = $expedition->robot;
-
-        $usedStorage = $robot->inventories()
-            ->with('resource')
-            ->get()
-            ->sum(function ($inventoryItem) {
-                return $inventoryItem->amount
-                    * $inventoryItem->resource->storage_size;
-            });
-
-        $freeStorage = max(0, $robot->totalStorage() - $usedStorage);
+        $freeStorage = $robot->freeStorage();
+        $resources = Resource::whereIn('name', array_column($generatedLoot, 'resource'))->get()->keyBy('name');
 
         foreach ($this->sorter->sort($generatedLoot) as $item) {
             if ($item['amount'] <= 0) {
                 continue;
             }
-            $resource = Resource::where('name', $item['resource'])->first();
+            $resource = $resources->get($item['resource']);
 
             if (! $resource) {
                 continue;
             }
-
-            $inventory = Inventory::firstOrCreate(
-                [
-                    'robot_id' => $expedition->robot_id,
-                    'resource_id' => $resource->id,
-                ],
-                [
-                    'amount' => 0,
-                ]
-            );
 
             $requiredStorage = $item['amount'] * $resource->storage_size;
 
@@ -80,7 +59,7 @@ class ExpeditionLootGenerator
                     'minute' => $expedition->duration_minutes,
                     'event_type' => 'storage_full',
                     'message' => 'Склад заполнен. Робот не смог унести: '
-                        . $resource->name,
+                        .$resource->name,
                     'event_time' => $expedition->finished_at,
                 ]);
 
@@ -96,14 +75,14 @@ class ExpeditionLootGenerator
                         'minute' => $expedition->duration_minutes,
                         'event_type' => 'storage_full',
                         'message' => 'Недостаточно места для ресурса: '
-                            . $resource->name,
+                            .$resource->name,
                         'event_time' => $expedition->finished_at,
                     ]);
 
                     continue;
                 }
 
-                $inventory->increment('amount', $canTake);
+                $robot->inventories()->firstOrCreate(['resource_id' => $resource->id], ['amount' => 0])->increment('amount', $canTake);
                 $freeStorage -= $canTake * $resource->storage_size;
 
                 $reportLoot[] = [
@@ -116,17 +95,17 @@ class ExpeditionLootGenerator
                     'minute' => $expedition->duration_minutes,
                     'event_type' => 'loot_partial',
                     'message' => 'Получено: '
-                        . $resource->name
-                        . ' +'
-                        . $canTake
-                        . '. Остальное не поместилось на складе.',
+                        .$resource->name
+                        .' +'
+                        .$canTake
+                        .'. Остальное не поместилось на складе.',
                     'event_time' => $expedition->finished_at,
                 ]);
 
                 continue;
             }
 
-            $inventory->increment('amount', $item['amount']);
+            $robot->inventories()->firstOrCreate(['resource_id' => $resource->id], ['amount' => 0])->increment('amount', $item['amount']);
             $freeStorage -= $requiredStorage;
 
             $reportLoot[] = [
@@ -139,9 +118,9 @@ class ExpeditionLootGenerator
                 'minute' => $expedition->duration_minutes,
                 'event_type' => 'loot',
                 'message' => 'Получено: '
-                    . $resource->name
-                    . ' +'
-                    . $item['amount'],
+                    .$resource->name
+                    .' +'
+                    .$item['amount'],
                 'event_time' => $expedition->finished_at,
             ]);
         }

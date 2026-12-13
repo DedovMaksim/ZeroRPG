@@ -10,19 +10,18 @@ class ArchiveController extends Controller
     {
         $robot = auth()->user()->robot;
 
-        $reports = ExpeditionReport::where('robot_id', $robot->id)
+        $history = ExpeditionReport::where('robot_id', $robot->id);
+        $reports = (clone $history)
             ->latest('finished_at')
+            ->orderByDesc('id')
             ->paginate(10);
 
-        $allReports = ExpeditionReport::where('robot_id', $robot->id)->get();
-
-        $totalReports = $allReports->count();
-
-        $totalXp = $allReports->sum('xp_gained');
+        $totalReports = $reports->total();
+        $totalXp = (clone $history)->sum('xp_gained');
 
         $totalResources = [];
 
-        foreach ($allReports as $report) {
+        foreach ($history->select('id', 'resources')->whereNotNull('resources')->lazyById() as $report) {
             foreach ($report->resources ?? [] as $item) {
                 $resourceName = $item['resource'];
                 $amount = $item['amount'];
@@ -32,7 +31,7 @@ class ArchiveController extends Controller
             }
         }
 
-        arsort($totalResources);    
+        arsort($totalResources);
 
         return view('archive.index', compact(
             'robot',

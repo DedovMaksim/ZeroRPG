@@ -29,16 +29,13 @@ class Building extends Model
 
     public function usedStorage(): int
     {
-        return $this->warehouseInventories()
-            ->with('resource')
-            ->get()
-            ->sum(function ($item) {
-                return $item->amount * $item->resource->storage_size;
-            });
+        return (int) $this->warehouseInventories()
+            ->join('resources', 'resources.id', '=', 'warehouse_inventories.resource_id')
+            ->sum($this->getConnection()->raw('warehouse_inventories.amount * resources.storage_size'));
     }
 
     public function freeStorage(): int
     {
-        return $this->capacity - $this->usedStorage();
+        return max(0, $this->capacity - $this->usedStorage());
     }
 }

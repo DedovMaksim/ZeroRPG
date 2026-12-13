@@ -75,7 +75,7 @@ class ExpeditionEventApplier
         if ($type === 'resource') {
             $resource = Resource::where('slug', $effect['resource'])->firstOrFail();
             $amount = random_int((int) $effect['min'], (int) $effect['max']);
-            $free = max(0, $robot->totalStorage() - $robot->usedStorage());
+            $free = $robot->freeStorage();
             $capacity = $resource->storage_size > 0
                 ? intdiv($free, (int) $resource->storage_size)
                 : $amount;
@@ -97,19 +97,7 @@ class ExpeditionEventApplier
         if ($type === 'xp') {
             $xp = random_int((int) $effect['min'], (int) $effect['max']);
             $xp = max(0, (int) round($xp * (100 + $robot->stats()->xpPercent($robot)) / 100));
-            $robot->xp += $xp;
-
-            while ($robot->xp >= $robot->xpForNextLevel()) {
-                $robot->xp -= $robot->xpForNextLevel();
-                $robot->level++;
-                $robot->cpu++;
-                $robot->ram = 4 * (2 ** ($robot->level - 1));
-                $robot->ssd++;
-                $robot->battery += 5;
-                $robot->integrity += 5;
-            }
-
-            $robot->save();
+            $robot->gainExpeditionXp($xp);
 
             return 'Получено опыта: +'.$xp.' XP (уровень '.$robot->level.').';
         }

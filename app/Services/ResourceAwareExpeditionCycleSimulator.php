@@ -2,12 +2,17 @@
 
 namespace App\Services;
 
+use Random\Engine\Mt19937;
+use Random\Randomizer;
+
 /**
  * Opt-in deterministic progression scenario with physical inventory.
  * Route outcomes remain Monte Carlo averages, NOT event-by-event outcomes.
  */
 class ResourceAwareExpeditionCycleSimulator
 {
+    public const STRATEGIES = ['xp_per_cycle_minute', 'xp_per_minute', 'highest_unlocked'];
+
     public function __construct(
         private ExpeditionBalanceSimulator $balance,
         private ExpeditionResourcePolicy $policy,
@@ -18,16 +23,18 @@ class ResourceAwareExpeditionCycleSimulator
         int $runs = 10000,
         int $seed = 42,
         string $strategy = 'xp_per_cycle_minute',
-        int $maxExpeditions = 100000
+        int $maxExpeditions = 100000,
+        ?PlayerSessionSchedule $schedule = null,
     ): array {
         if ($targetLevel < 2 || $targetLevel > 100 || $runs < 1 || $maxExpeditions < 1) {
             throw new \InvalidArgumentException('Invalid simulation parameters.');
         }
-        if (! in_array($strategy, ['xp_per_minute', 'highest_unlocked', 'xp_per_cycle_minute'], true)) {
+        if (! in_array($strategy, self::STRATEGIES, true) && ! ($schedule !== null && $strategy === 'random')) {
             throw new \InvalidArgumentException('Unknown strategy.');
         }
 
         $routes = [];
+        $routeMetrics = [];
         foreach (config('locations') as $slug => $location) {
             $stats = $this->balance->simulate($slug, $runs, $seed, [
                 'ssd' => 32, 'cpu' => 1, 'loot_percent' => 0, 'energy_cost_percent' => 0,
@@ -50,6 +57,13 @@ class ResourceAwareExpeditionCycleSimulator
                 'scrap_metal' => (float) ($loot['scrap_metal'] ?? 0),
                 'loot' => $loot,
             ];
+            $routeMetrics[$slug] = [
+                'required_level' => $routes[$slug]['required_level'],
+                'expedition_minutes' => 0.0,
+                'waiting_minutes' => 0.0,
+                'expected_xp' => 0.0,
+                'expected_damage' => 0.0,
+            ];
         }
 
         $inventory = new ExpeditionInventoryLedger(32);
@@ -69,6 +83,9 @@ class ResourceAwareExpeditionCycleSimulator
         $history = [];
         $routeUsage = [];
         $stopped = null;
+        $sessionDelay = 0.0;
+        $unclaimedRoute = null;
+        $random = new Randomizer(new Mt19937($seed));
         $repairCost = (int) config('repair.cost', 5);
         $repairRecovery = (int) config('repair.integrity_per_repair', 10);
         $repairResource = (string) config('repair.resource', 'scrap_metal');
@@ -101,17 +118,34 @@ class ResourceAwareExpeditionCycleSimulator
                     $chosen = $slug;
                 }
             }
+            if ($strategy === 'random') {
+                $chosen = $random->pickArrayKeys($choices, 1)[0];
+            }
 
             // If repair stock is low, farm physical scrap metal rather than blindly
             // repeating an XP-optimized route that cannot sustain repairs.
-            $farming = $this->policy->needsFarming($inventory->items()[$repairResource] ?? 0);
-            if ($farming) {
+            $farming = false;
+            if ($this->policy->needsFarming($inventory->items()[$repairResource] ?? 0)) {
                 $farm = $this->policy->farmingRoute($choices, $level, $maxBattery);
                 if ($farm !== null) {
                     $chosen = $farm;
+                    $farming = true;
                 }
             }
             $route = $choices[$chosen];
+            $minutes = $battery + 1e-9 < $route['battery_cost']
+                ? ($route['battery_cost'] - $battery) / $chargePerMinute
+                : 0.0;
+            $departure = $schedule?->nextInteraction($elapsed + $minutes) ?? ($elapsed + $minutes);
+            if ($schedule !== null && $departure >= $schedule->horizon()) {
+                $charging = min($minutes, $schedule->horizon() - $elapsed);
+                $waiting += $charging;
+                $sessionDelay += $schedule->horizon() - $elapsed - $charging;
+                $battery = min($maxBattery, $battery + ($schedule->horizon() - $elapsed) * $chargePerMinute);
+                $elapsed = $schedule->horizon();
+                $stopped = 'calendar_horizon';
+                break;
+            }
 
             // Keep the robot alive when possible. If metal is missing, attempt a
             // metal-producing route only if its expected damage is survivable.
@@ -131,16 +165,38 @@ class ResourceAwareExpeditionCycleSimulator
                 $unloads++;
             }
 
-            if ($battery + 1e-9 < $route['battery_cost']) {
-                $minutes = ($route['battery_cost'] - $battery) / $chargePerMinute;
+            if ($minutes > 0) {
                 $waiting += $minutes;
                 $elapsed += $minutes;
+                $routeMetrics[$chosen]['waiting_minutes'] += $minutes;
                 $battery = (float) $route['battery_cost'];
             }
+            if ($schedule !== null) {
+                $delay = $departure - $elapsed;
+                $sessionDelay += $delay;
+                $elapsed = $departure;
+                $battery = min($maxBattery, $battery + $delay * $chargePerMinute);
+            }
             $battery -= $route['battery_cost'];
-            $elapsed += $route['duration'];
+            $finish = $elapsed + $route['duration'];
+            if ($schedule !== null) {
+                $claim = $schedule->nextInteraction($finish);
+                $until = min($claim, $schedule->horizon());
+                $battery = min($maxBattery, $battery + ($until - $elapsed) * $chargePerMinute);
+                $sessionDelay += max(0, $until - $finish);
+                if ($claim >= $schedule->horizon()) {
+                    $expeditionMinutes += min($route['duration'], $until - $elapsed);
+                    $elapsed = $until;
+                    $unclaimedRoute = $chosen;
+                    $stopped = 'calendar_horizon';
+                    break;
+                }
+                $elapsed = $claim;
+            } else {
+                $battery = min($maxBattery, $battery + $route['duration'] * $chargePerMinute);
+                $elapsed = $finish;
+            }
             $expeditionMinutes += $route['duration'];
-            $battery = min($maxBattery, $battery + $route['duration'] * $chargePerMinute);
             $integrity = max(0.0, $integrity - $route['damage']);
 
             foreach ($route['loot'] as $slug => $average) {
@@ -157,6 +213,9 @@ class ResourceAwareExpeditionCycleSimulator
             $routeUsage[$chosen] ??= ['total' => 0, 'progression' => 0, 'farming' => 0];
             $routeUsage[$chosen]['total']++;
             $routeUsage[$chosen][$purpose]++;
+            $routeMetrics[$chosen]['expedition_minutes'] += $route['duration'];
+            $routeMetrics[$chosen]['expected_xp'] += $route['xp'];
+            $routeMetrics[$chosen]['expected_damage'] += $route['damage'];
             if ($farming) {
                 $farmingExpeditions++;
             }
@@ -192,7 +251,15 @@ class ResourceAwareExpeditionCycleSimulator
 
         return [
             'route_usage' => $routeUsage,
+            'route_metrics' => $routeMetrics,
             'parameters' => compact('targetLevel', 'runs', 'seed', 'strategy', 'maxExpeditions'),
+            ...($schedule === null ? [] : ['schedule' => [
+                'starts' => $schedule->starts,
+                'window_minutes' => $schedule->windowMinutes,
+                'days' => $schedule->days,
+                'session_delay_minutes' => round($sessionDelay, 2),
+                'unclaimed_route' => $unclaimedRoute,
+            ]]),
             'result' => [
                 'reached_level' => $level,
                 'remaining_xp' => round($xp, 3),

@@ -2,13 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-
 class InventoryController extends Controller
 {
     public function index()
     {
         $robot = auth()->user()->robot;
+        $robot->load(['inventories' => fn ($query) => $query->where('amount', '>', 0)->with('resource'), 'robotItems.item']);
 
         $warehouse = $robot->base
             ->buildings()

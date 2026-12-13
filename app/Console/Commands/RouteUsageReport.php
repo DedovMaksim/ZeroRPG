@@ -33,12 +33,20 @@ class RouteUsageReport extends Command
             return self::FAILURE;
         }
 
-        $usage = $report['route_usage'];
+        $usage = [];
+        foreach ($report['route_metrics'] as $slug => $metrics) {
+            $counts = $report['route_usage'][$slug] ?? ['total' => 0, 'progression' => 0, 'farming' => 0];
+            $usage[$slug] = $counts + $metrics;
+        }
         uasort($usage, static fn (array $a, array $b) => $b['total'] <=> $a['total']);
         $this->table(
-            ['Route', 'Total', 'Progression', 'Farming'],
+            ['Route', 'Unlock level', 'Total', 'Progression', 'Farming', 'Expedition min', 'Waiting min', 'Expected XP', 'Expected damage'],
             array_map(
-                static fn (string $slug, array $counts) => [$slug, $counts['total'], $counts['progression'], $counts['farming']],
+                static fn (string $slug, array $row) => [
+                    $slug, $row['required_level'], $row['total'], $row['progression'], $row['farming'],
+                    round($row['expedition_minutes'], 2), round($row['waiting_minutes'], 2),
+                    round($row['expected_xp'], 3), round($row['expected_damage'], 3),
+                ],
                 array_keys($usage),
                 array_values($usage)
             )
@@ -46,7 +54,8 @@ class RouteUsageReport extends Command
         $this->info('Expeditions: '.$report['result']['expeditions']);
         $this->info('Reached level: '.$report['result']['reached_level']);
         $this->info('Stop reason: '.($report['result']['stop_reason'] ?? 'none'));
-        $this->warn('Farming means route selected while below repair reserve, not guaranteed scrap loot. This is a deterministic scenario, not actual player telemetry.');
+        $this->warn('Farming counts routes chosen to replenish repair stock. Scrap loot is uncertain. Results describe a deterministic scenario.');
+        $this->line('Expected XP and damage sum the per-expedition route averages.');
 
         if ($this->option('output')) {
             $path = (string) $this->option('output');
@@ -59,6 +68,7 @@ class RouteUsageReport extends Command
                 'parameters' => $report['parameters'],
                 'result' => $report['result'],
                 'route_usage' => $report['route_usage'],
+                'routes' => $usage,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) === false) {
                 $this->error('Cannot write JSON report.');
 

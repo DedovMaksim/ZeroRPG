@@ -14,6 +14,8 @@
                     Инвентарь робота {{ $robot->name }}
                 </h3>
 
+                <x-game-validation />
+
                 @if (session('success'))
                     <div class="mb-4 rounded-lg border border-green-200 bg-green-50 p-4 text-green-700">
                         {{ session('success') }}
@@ -34,7 +36,7 @@
                         </h4>
 
                         @php
-                            $modules = $robot->robotItems()->with('item')->get();
+                            $modules = $robot->robotItems;
                             $slots = [
                                 'cpu_module' => 'Модуль CPU',
                                 'ram_module' => 'Модуль RAM',
@@ -51,8 +53,10 @@
                                     <div class="font-semibold">{{ $label }}</div>
                                     @if ($equipped)
                                         <div class="mt-1">{{ $equipped->item->name }}</div>
+                                        <x-module-bonuses :item="$equipped->item" />
                                         <form method="POST" action="{{ route('robot-items.unequip', $equipped) }}" class="mt-2">
                                             @csrf
+                                            <x-game-submission />
                                             <button type="submit" class="text-amber-700 underline">Снять</button>
                                         </form>
                                     @else
@@ -69,9 +73,11 @@
                                     <div>
                                         <div class="font-medium">{{ $module->item->name }}</div>
                                         <div class="text-gray-500">{{ $module->item->description }}</div>
+                                        <x-module-bonuses :item="$module->item" />
                                     </div>
                                     <form method="POST" action="{{ route('robot-items.equip', $module) }}">
                                         @csrf
+                                        <x-game-submission />
                                         <button type="submit" class="px-3 py-2 bg-gray-900 text-white rounded-lg">Установить</button>
                                     </form>
                                 </div>
@@ -87,6 +93,11 @@
                         </h4>
 
                         <div class="space-y-4">
+                            @php
+                                $ssdUsed = $robot->usedStorage();
+                                $ssdCapacity = $robot->totalStorage();
+                                $warehouseUsed = $warehouse?->usedStorage();
+                            @endphp
 
                             <div class="bg-gray-50 rounded-lg p-4">
                                 <div class="flex justify-between items-center">
@@ -95,13 +106,16 @@
                                     </div>
 
                                     <div class="text-gray-600">
-                                        {{ $robot->usedStorage() }} / {{ $robot->totalStorage() }} MB
+                                        {{ $ssdUsed }} / {{ $ssdCapacity }} МБ
                                     </div>
                                 </div>
 
                                 <div class="mt-4 border-t pt-4">
                                     @forelse ($robot->inventories as $item)
-                                        <div class="flex items-center justify-between gap-3 text-sm py-2">
+                                        @php
+                                            $depositLimit = $warehouse ? min($item->amount, intdiv(max(0, $warehouse->capacity - $warehouseUsed), $item->resource->storage_size)) : 0;
+                                        @endphp
+                                        <div class="flex flex-wrap items-center justify-between gap-3 text-sm py-2">
                                             <div>
                                                 {{ $item->resource->name }}
                                             </div>
@@ -109,20 +123,21 @@
                                             <div class="flex items-center gap-2">
                                                 <span>×{{ $item->amount }}</span>
 
-                                                @if ($warehouse)
+                                                @if ($depositLimit > 0)
                                                     <form
                                                         method="POST"
                                                         action="{{ route('warehouse.deposit', $item) }}"
                                                         class="flex items-center gap-2"
                                                     >
                                                         @csrf
+                                                        <x-game-submission />
 
                                                         <input
                                                             type="number"
                                                             name="amount"
-                                                            value="{{ $item->amount }}"
+                                                            value="{{ $depositLimit }}"
                                                             min="1"
-                                                            max="{{ $item->amount }}"
+                                                            max="{{ $depositLimit }}"
                                                             class="w-20 rounded-lg border-gray-300 text-sm"
                                                         >
 
@@ -133,6 +148,8 @@
                                                             На склад
                                                         </button>
                                                     </form>
+                                                @elseif ($warehouse)
+                                                    <span class="text-gray-600">Нет места на складе</span>
                                                 @endif
                                             </div>
                                         </div>
@@ -153,13 +170,16 @@
                                         </div>
 
                                         <div class="text-gray-600">
-                                            {{ $warehouse->usedStorage() }} / {{ $warehouse->capacity }} MB
+                                            {{ $warehouseUsed }} / {{ $warehouse->capacity }} МБ
                                         </div>
                                     </div>
 
                                     <div class="mt-4 border-t pt-4">
                                         @forelse ($warehouse->warehouseInventories as $item)
-                                            <div class="flex items-center justify-between gap-3 text-sm py-2">
+                                            @php
+                                                $withdrawLimit = min($item->amount, intdiv(max(0, $ssdCapacity - $ssdUsed), $item->resource->storage_size));
+                                            @endphp
+                                            <div class="flex flex-wrap items-center justify-between gap-3 text-sm py-2">
                                                 <div>
                                                     {{ $item->resource->name }}
                                                 </div>
@@ -167,19 +187,21 @@
                                                 <div class="flex items-center gap-2">
                                                     <span>×{{ $item->amount }}</span>
 
+                                                    @if ($withdrawLimit > 0)
                                                     <form
                                                         method="POST"
                                                         action="{{ route('warehouse.withdraw', $item) }}"
                                                         class="flex items-center gap-2"
                                                     >
                                                         @csrf
+                                                        <x-game-submission />
 
                                                         <input
                                                             type="number"
                                                             name="amount"
-                                                            value="{{ $item->amount }}"
+                                                            value="{{ $withdrawLimit }}"
                                                             min="1"
-                                                            max="{{ $item->amount }}"
+                                                            max="{{ $withdrawLimit }}"
                                                             class="w-20 rounded-lg border-gray-300 text-sm"
                                                         >
 
@@ -190,6 +212,9 @@
                                                             На SSD
                                                         </button>
                                                     </form>
+                                                    @else
+                                                        <span class="text-gray-600">Нет места на SSD</span>
+                                                    @endif
                                                 </div>
                                             </div>
                                         @empty
